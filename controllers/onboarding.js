@@ -540,7 +540,11 @@ exports.finalizeOnboarding = async (req, res) => {
       if (pii.currentAddress) employeeData.currentAddress = pii.currentAddress;
       if (invite.permanentAddress) employeeData.permanentAddress = invite.permanentAddress;
       if (pii.aadharNumber) employeeData.aadharCard = pii.aadharNumber;
-      if (pii.panNumber) employeeData.panCard = pii.panNumber;
+      if (pii.panNumber) {
+        const cleanPan = String(pii.panNumber).trim().toUpperCase();
+        employeeData.panNumber = cleanPan;
+        employeeData.panCard = cleanPan;
+      }
       if (pii.bankAccountNumber) employeeData.bankAccountNumber = pii.bankAccountNumber;
       if (invite.ifscCode) employeeData.ifscCode = invite.ifscCode;
       if (invite.accountHolderName) employeeData.accountHolderName = invite.accountHolderName;
