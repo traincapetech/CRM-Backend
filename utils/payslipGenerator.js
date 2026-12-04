@@ -821,29 +821,54 @@ const renderPayslipPDF = (doc, data) => {
       width: CONTENT_WIDTH - 24,
     });
 
-  // --- 5. FOOTER & DESIGNATED COMPANY SEAL / SIGNATURE SPACE ---
-  const sealAreaY = Math.max(wordsBoxY + 54, doc.page.height - 150);
+  // --- 5. FOOTER & COMPANY STAMP / AUTHORIZED SIGNATORY ---
+  const sealAreaY = Math.max(wordsBoxY + 46, doc.page.height - 158);
   const sealBoxW = 195;
-  const sealBoxH = 72;
+  const sealBoxH = 86;
   const sealBoxX = MARGIN_RIGHT - sealBoxW;
+  const stampPath = path.join(__dirname, "../assets/images/traincape-stamp.png");
 
-  // Designated empty space in bottom right corner for Company Seal / Signature
-  doc
-    .rect(sealBoxX, sealAreaY, sealBoxW, sealBoxH)
-    .lineWidth(0.75)
-    .dash(3, { space: 3 })
-    .strokeColor("#94a3b8")
-    .stroke()
-    .undash();
-
-  doc
-    .font("Helvetica")
-    .fontSize(7.5)
-    .fillColor("#64748b")
-    .text("Company Seal / Authorized Signatory", sealBoxX, sealAreaY + sealBoxH - 14, {
-      width: sealBoxW,
+  if (fs.existsSync(stampPath)) {
+    doc.image(stampPath, sealBoxX + 15, sealAreaY, {
+      fit: [165, 68],
       align: "center",
+      valign: "center",
     });
+
+    doc
+      .moveTo(sealBoxX + 15, sealAreaY + 70)
+      .lineTo(sealBoxX + sealBoxW - 15, sealAreaY + 70)
+      .lineWidth(0.75)
+      .strokeColor(BORDER)
+      .stroke();
+
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(7.5)
+      .fillColor(TEXT_MUTED)
+      .text("Authorized Signatory / Company Seal", sealBoxX, sealAreaY + 74, {
+        width: sealBoxW,
+        align: "center",
+      });
+  } else {
+    // Fallback placeholder if stamp asset is missing
+    doc
+      .rect(sealBoxX, sealAreaY, sealBoxW, sealBoxH - 10)
+      .lineWidth(0.75)
+      .dash(3, { space: 3 })
+      .strokeColor("#94a3b8")
+      .stroke()
+      .undash();
+
+    doc
+      .font("Helvetica")
+      .fontSize(7.5)
+      .fillColor("#64748b")
+      .text("Company Seal / Authorized Signatory", sealBoxX, sealAreaY + sealBoxH - 24, {
+        width: sealBoxW,
+        align: "center",
+      });
+  }
 
   // Computer-generated footer note
   doc
