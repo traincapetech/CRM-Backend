@@ -1283,6 +1283,9 @@ exports.assignSalesAsLeads = async (req, res) => {
         actionType = "REASSIGNED";
         existingLead.assignedTo = rep._id;
         existingLead.assignmentMethod = assignMethod;
+        if (existingLead.status === "Converted") {
+          existingLead.status = "Introduction";
+        }
         if (!existingLead.source) existingLead.source = sourceVal;
         existingLead.isRepeatCustomer = true;
         existingLead.sourceSaleId = sale._id;

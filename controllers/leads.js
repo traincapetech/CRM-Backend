@@ -205,7 +205,12 @@ exports.getLeads = async (req, res) => {
         999,
       );
 
-      query = query.where("createdAt").gte(startOfMonth).lte(endOfMonth);
+      query = query.where({
+        $or: [
+          { createdAt: { $gte: startOfMonth, $lte: endOfMonth } },
+          { "assignmentHistory.assignedAt": { $gte: startOfMonth, $lte: endOfMonth } },
+        ],
+      });
       console.log(
         `Date range: ${startOfMonth.toISOString()} to ${endOfMonth.toISOString()}`,
       );
@@ -1110,11 +1115,18 @@ exports.deleteLead = async (req, res) => {
 // @access  Private (Sales Person only)
 exports.getAssignedLeads = async (req, res) => {
   try {
-    // Verify the user is a Sales Person
-    if (req.user.role !== "Sales Person") {
+    // Verify the user is a Sales role
+    const allowedSalesRoles = [
+      "Sales Person",
+      "Senior Sales Executive",
+      "Sales Executive",
+      "Sales Team Leader",
+      "Team Leader",
+    ];
+    if (!allowedSalesRoles.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: "Only Sales Persons can access their assigned leads",
+        message: "Only Sales team members can access their assigned leads",
       });
     }
 
@@ -1146,7 +1158,12 @@ exports.getAssignedLeads = async (req, res) => {
         999,
       );
 
-      query = query.where("createdAt").gte(startOfMonth).lte(endOfMonth);
+      query = query.where({
+        $or: [
+          { createdAt: { $gte: startOfMonth, $lte: endOfMonth } },
+          { "assignmentHistory.assignedAt": { $gte: startOfMonth, $lte: endOfMonth } },
+        ],
+      });
       console.log(
         `Date range: ${startOfMonth.toISOString()} to ${endOfMonth.toISOString()}`,
       );
@@ -1185,7 +1202,7 @@ exports.getAssignedLeads = async (req, res) => {
       .populate("leadPerson", "fullName email")
       .populate("createdBy", "fullName email")
       .populate("assignedTo", "fullName email")
-      .sort({ createdAt: -1 })
+      .sort({ updatedAt: -1, createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(); // OPTIMIZATION: Use lean() for faster queries
