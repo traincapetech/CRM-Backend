@@ -8,6 +8,7 @@ const {
   deletePayroll,
   generateSalarySlip,
   downloadSalarySlip,
+  generateCustomPayslip,
   approvePayroll,
   exportPayrollReport
 } = require('../controllers/payroll');
@@ -30,6 +31,10 @@ const debugMiddleware = (req, res, next) => {
 // Apply debug middleware to all routes
 router.use(debugMiddleware);
 
+// Dynamic payslip generation from front-end payout form (must be before /:id routes)
+router.route('/generate-custom-payslip')
+  .post(protect, generateCustomPayslip);
+
 // Export payroll report - must be before /:id routes
 router.route('/export-report')
   .get(protect, exportPayrollReport);
@@ -39,7 +44,8 @@ router.route('/')
   .get(protect, getPayroll);
 
 router.route('/:id/salary-slip')
-  .get(protect, generateSalarySlip);
+  .get(protect, generateSalarySlip)
+  .post(protect, generateSalarySlip);
 
 router.route('/:id/download')
   .get(protect, downloadSalarySlip);

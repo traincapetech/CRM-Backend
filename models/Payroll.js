@@ -137,6 +137,10 @@ const payrollSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    tds: {
+      type: Number,
+      default: 0,
+    },
     loan: {
       type: Number,
       default: 0,
@@ -394,6 +398,7 @@ payrollSchema.methods.calculateSalary = function () {
     (this.pf || 0) +
     (this.esi || 0) +
     (this.tax || 0) +
+    (this.tds || 0) +
     (this.loan || 0) +
     (this.advanceDeduction || 0) +
     (this.other || 0);

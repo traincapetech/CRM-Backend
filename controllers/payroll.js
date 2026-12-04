@@ -9,6 +9,20 @@ const PDFDocument = require("pdfkit");
 const fs = require("fs");
 const path = require("path");
 const Holiday = require("../models/Holiday"); // Added Holiday model
+const {
+  buildPayslipData,
+  renderPayslipPDF,
+} = require("../utils/payslipGenerator");
+
+const PAYSLIP_EMPLOYEE_POPULATE = {
+  path: "employeeId",
+  select:
+    "fullName email phoneNumber department role userId officialId joiningDate panCard bankAccountNumber ifscCode accountHolderName",
+  populate: [
+    { path: "department", select: "name" },
+    { path: "role", select: "name" },
+  ],
+};
 
 // Helper function to calculate attendance stats from stored records for a month
 const calculateAttendanceForMonth = async (employeeId, month, year) => {
@@ -719,7 +733,7 @@ exports.updatePayroll = async (req, res) => {
 exports.generateSalarySlip = async (req, res) => {
   try {
     const payroll = await Payroll.findById(req.params.id)
-      .populate("employeeId", "fullName email phoneNumber department userId")
+      .populate(PAYSLIP_EMPLOYEE_POPULATE)
       .populate("userId", "fullName email");
 
     if (!payroll) {
@@ -755,20 +769,25 @@ exports.generateSalarySlip = async (req, res) => {
     }
 
     // Create PDF and pipe directly to response
-    const doc = new PDFDocument({ margin: 30 });
+    const doc = new PDFDocument({ size: "A4", margin: 30 });
 
     res.setHeader("Content-Type", "application/pdf");
-    const employeeName = payroll.isCustomPayee ? payroll.customPayeeName : (payroll.employeeId?.fullName || "employee");
+    const employeeName = (
+      req.body?.employeeName ||
+      (payroll.isCustomPayee ? payroll.customPayeeName : payroll.employeeId?.fullName) ||
+      "employee"
+    ).replace(/[^a-zA-Z0-9_-]/g, "_");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="salary-slip-${employeeName}-${payroll.month}-${payroll.year}.pdf"`,
+      `attachment; filename="payslip-${employeeName}-${payroll.month}-${payroll.year}.pdf"`,
     );
 
     // Pipe the PDF directly to the response
     doc.pipe(res);
 
-    // Call the unified PDF generation function
-    generatePDFContent(doc, payroll);
+    // Call the unified PDF generation function (supports optional dynamic overrides in req.body)
+    const overrides = req.method === "POST" && req.body && typeof req.body === "object" ? req.body : {};
+    generatePDFContent(doc, payroll, overrides);
 
     // Finalize PDF
     doc.end();
@@ -791,7 +810,7 @@ exports.generateSalarySlip = async (req, res) => {
 exports.downloadSalarySlip = async (req, res) => {
   try {
     const payroll = await Payroll.findById(req.params.id)
-      .populate("employeeId", "fullName email phoneNumber department userId")
+      .populate(PAYSLIP_EMPLOYEE_POPULATE)
       .populate("userId", "fullName email");
 
     if (!payroll) {
@@ -827,14 +846,16 @@ exports.downloadSalarySlip = async (req, res) => {
     }
 
     // Generate and stream the PDF
-    const doc = new PDFDocument({ margin: 30 });
+    const doc = new PDFDocument({ size: "A4", margin: 30 });
 
     // Set response headers
     res.setHeader("Content-Type", "application/pdf");
-    const employeeName = payroll.isCustomPayee ? payroll.customPayeeName : (payroll.employeeId?.fullName || "employee");
+    const employeeName = (
+      payroll.isCustomPayee ? payroll.customPayeeName : (payroll.employeeId?.fullName || "employee")
+    ).replace(/[^a-zA-Z0-9_-]/g, "_");
     res.setHeader(
       "Content-Disposition",
-      `attachment; filename="salary-slip-${employeeName}-${payroll.month}-${payroll.year}.pdf"`,
+      `attachment; filename="payslip-${employeeName}-${payroll.month}-${payroll.year}.pdf"`,
     );
 
     // Pipe the PDF directly to the response
@@ -852,6 +873,62 @@ exports.downloadSalarySlip = async (req, res) => {
       res.status(500).json({
         success: false,
         message: "Server error while downloading salary slip",
+        error: error.message,
+      });
+    }
+  }
+};
+
+// @desc    Generate dynamic corporate payslip PDF directly from front-end payout form variables
+// @route   POST /api/payroll/generate-custom-payslip
+// @access  Private (Admin/HR/Manager)
+exports.generateCustomPayslip = async (req, res) => {
+  try {
+    if (!["Admin", "HR", "Manager"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Not authorized to generate custom payslips",
+      });
+    }
+
+    const payload = req.body || {};
+    let basePayroll = {};
+
+    // Optionally hydrate from an existing payrollId or employeeId if provided
+    if (payload.payrollId) {
+      const existing = await Payroll.findById(payload.payrollId)
+        .populate(PAYSLIP_EMPLOYEE_POPULATE)
+        .populate("userId", "fullName email");
+      if (existing) basePayroll = existing;
+    } else if (payload.employeeObjectId) {
+      const emp = await Employee.findById(payload.employeeObjectId)
+        .select(
+          "fullName email phoneNumber department role userId officialId joiningDate panCard bankAccountNumber ifscCode accountHolderName"
+        )
+        .populate("department", "name")
+        .populate("role", "name");
+      if (emp) basePayroll = { employeeId: emp };
+    }
+
+    const payslipData = buildPayslipData(basePayroll, payload);
+    const doc = new PDFDocument({ size: "A4", margin: 30 });
+
+    const safeName = (payslipData.employee.name || "employee").replace(/[^a-zA-Z0-9_-]/g, "_");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="payslip-${safeName}-${payslipData.period.month}-${payslipData.period.year}.pdf"`
+    );
+
+    doc.pipe(res);
+    renderPayslipPDF(doc, payslipData);
+    doc.end();
+  } catch (error) {
+    console.error("Generate custom payslip error:", error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: "Server error while generating custom payslip",
         error: error.message,
       });
     }
@@ -1038,382 +1115,9 @@ exports.deletePayroll = async (req, res) => {
  * @param {object} doc - The PDFDocument instance.
  * @param {object} payroll - The payroll data object.
  */
-const generatePDFContent = (doc, payroll) => {
-  // --- Styling Constants ---
-  const PRIMARY_COLOR = "#1e3a8a"; // Deep Blue
-  const SECONDARY_COLOR = "#475569"; // Slate 600
-  const BORDER_COLOR = "#e2e8f0"; // Slate 200
-  const ACCENT_BG = "#f8fafc"; // Slate 50
-
-  const MARGIN_LEFT = 40;
-  const MARGIN_RIGHT = doc.page.width - 40;
-  const CONTENT_WIDTH = MARGIN_RIGHT - MARGIN_LEFT;
-
-  const PAGE_BORDER_PADDING = 15;
-
-  // --- Outer Border ---
-  doc
-    .rect(
-      PAGE_BORDER_PADDING,
-      PAGE_BORDER_PADDING,
-      doc.page.width - PAGE_BORDER_PADDING * 2,
-      doc.page.height - PAGE_BORDER_PADDING * 2,
-    )
-    .lineWidth(2)
-    .strokeColor(PRIMARY_COLOR)
-    .stroke();
-
-  // --- Header Section ---
-  const logoPath = path.join(__dirname, "../assets/images/traincape-logo.jpg");
-  if (fs.existsSync(logoPath)) {
-    doc.image(logoPath, MARGIN_LEFT, 45, { height: 40 });
-  } else {
-    // Fallback if logo not found
-    doc
-      .fontSize(22)
-      .font("Helvetica-Bold")
-      .fillColor(PRIMARY_COLOR)
-      .text("Traincape", MARGIN_LEFT, 50);
-  }
-
-  // Company Details (Right Aligned)
-  const headerRightWidth = 260;
-  const headerRightX = MARGIN_RIGHT - headerRightWidth;
-
-  doc.fontSize(10).font("Helvetica-Bold").fillColor(PRIMARY_COLOR);
-  doc.text("Traincape Technology", headerRightX, 42, {
-    align: "right",
-    width: headerRightWidth,
-  });
-
-  doc.font("Helvetica").fontSize(8.5).fillColor(SECONDARY_COLOR);
-  doc.text(
-    "Khandolia Plaza, 118/C, Dabri - Palam Rd,\nVaishali Colony, Dashrath Puri,\nNew Delhi, Delhi - 110045, India",
-    headerRightX,
-    55,
-    {
-      align: "right",
-      width: headerRightWidth,
-      lineGap: 2,
-    },
-  );
-
-  doc.moveDown(2);
-
-  // Solid Separator
-  doc
-    .moveTo(MARGIN_LEFT, 110)
-    .lineTo(MARGIN_RIGHT, 110)
-    .lineWidth(1)
-    .strokeColor(BORDER_COLOR)
-    .stroke();
-
-  // --- Title & Month ---
-  const months = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-  ];
-
-  doc
-    .fillColor(PRIMARY_COLOR)
-    .font("Helvetica-Bold")
-    .fontSize(18)
-    .text("PAYSLIP", MARGIN_LEFT, 130, {
-      align: "center",
-      width: CONTENT_WIDTH,
-      characterSpacing: 2,
-    });
-
-  doc
-    .fillColor(SECONDARY_COLOR)
-    .font("Helvetica")
-    .fontSize(11)
-    .text(`${months[payroll.month - 1]} ${payroll.year}`, MARGIN_LEFT, 155, {
-      align: "center",
-      width: CONTENT_WIDTH,
-    });
-
-  doc.moveDown(2);
-
-  // --- Employee Info Box ---
-  const infoBoxY = 190;
-  const infoBoxHeight = 85;
-
-  doc
-    .rect(MARGIN_LEFT, infoBoxY, CONTENT_WIDTH, infoBoxHeight)
-    .fillAndStroke(ACCENT_BG, BORDER_COLOR);
-
-  doc.fillColor(SECONDARY_COLOR).fontSize(9);
-
-  // Left Column
-  const col1X = MARGIN_LEFT + 15;
-  const col1ValueX = col1X + 80;
-  let currentY = infoBoxY + 15;
-
-  doc.font("Helvetica").text("Employee Name:", col1X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(payroll.isCustomPayee ? payroll.customPayeeName : payroll.employeeId.fullName, col1ValueX, currentY);
-  currentY += 18;
-
-  doc
-    .font("Helvetica")
-    .fillColor(SECONDARY_COLOR)
-    .text("Employee ID:", col1X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(
-      payroll.isCustomPayee ? "N/A" : payroll.employeeId._id.toString().substring(0, 10).toUpperCase(),
-      col1ValueX,
-      currentY,
-    );
-  currentY += 18;
-
-  doc
-    .font("Helvetica")
-    .fillColor(SECONDARY_COLOR)
-    .text("Department:", col1X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(payroll.isCustomPayee ? "Custom" : (payroll.employeeId.department?.name || "N/A"), col1ValueX, currentY);
-
-  // Right Column
-  const col2X = MARGIN_LEFT + CONTENT_WIDTH / 2 + 15;
-  const col2ValueX = col2X + 80;
-  currentY = infoBoxY + 15;
-
-  doc
-    .font("Helvetica")
-    .fillColor(SECONDARY_COLOR)
-    .text("Working Days:", col2X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(payroll.workingDays.toString(), col2ValueX, currentY);
-  currentY += 18;
-
-  doc
-    .font("Helvetica")
-    .fillColor(SECONDARY_COLOR)
-    .text("Days Present:", col2X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(payroll.daysPresent.toString(), col2ValueX, currentY);
-  currentY += 18;
-
-  doc
-    .font("Helvetica")
-    .fillColor(SECONDARY_COLOR)
-    .text("LWP:", col2X, currentY);
-  doc
-    .font("Helvetica-Bold")
-    .fillColor("#0f172a")
-    .text(
-      (payroll.workingDays - payroll.daysPresent).toString(),
-      col2ValueX,
-      currentY,
-    );
-
-  // --- Salary Details Table ---
-  const tableY = infoBoxY + infoBoxHeight + 30;
-  const colWidth = CONTENT_WIDTH / 2;
-
-  // Table Headers (Earnings & Deductions)
-  doc
-    .rect(MARGIN_LEFT, tableY, colWidth, 25)
-    .fillAndStroke(PRIMARY_COLOR, PRIMARY_COLOR);
-  doc
-    .rect(MARGIN_LEFT + colWidth, tableY, colWidth, 25)
-    .fillAndStroke(PRIMARY_COLOR, PRIMARY_COLOR);
-
-  doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(10);
-  doc.text("EARNINGS", MARGIN_LEFT + 15, tableY + 8);
-  doc.text("AMOUNT (INR)", MARGIN_LEFT + colWidth - 90, tableY + 8);
-
-  doc.text("DEDUCTIONS", MARGIN_LEFT + colWidth + 15, tableY + 8);
-  doc.text("AMOUNT (INR)", MARGIN_LEFT + CONTENT_WIDTH - 90, tableY + 8);
-
-  // Table rows
-  doc.fillColor("#0f172a").font("Helvetica").fontSize(9);
-  let rowY = tableY + 30;
-
-  const drawRow = (labelE, valE, labelD, valD, isLast = false) => {
-    // Labels
-    doc.font("Helvetica").fillColor(SECONDARY_COLOR);
-    if (labelE) doc.text(labelE, MARGIN_LEFT + 15, rowY);
-    if (labelD) doc.text(labelD, MARGIN_LEFT + colWidth + 15, rowY);
-
-    // Values
-    doc.font("Helvetica").fillColor("#0f172a");
-    if (valE !== null)
-      doc.text(valE.toFixed(2), MARGIN_LEFT + colWidth - 85, rowY, {
-        width: 70,
-        align: "right",
-      });
-    if (valD !== null)
-      doc.text(valD.toFixed(2), MARGIN_LEFT + CONTENT_WIDTH - 85, rowY, {
-        width: 70,
-        align: "right",
-      });
-
-    rowY += 18;
-
-    if (!isLast) {
-      doc
-        .moveTo(MARGIN_LEFT + 10, rowY - 5)
-        .lineTo(MARGIN_RIGHT - 10, rowY - 5)
-        .lineWidth(0.5)
-        .strokeColor("#f1f5f9")
-        .stroke();
-      rowY += 5;
-    }
-  };
-
-  // Compile items
-  const earnings = [
-    { label: "Base Salary", val: payroll.baseSalary },
-    { label: "House Rent Allowance", val: payroll.hra },
-    { label: "Dearness Allowance", val: payroll.da },
-    { label: "Conveyance", val: payroll.conveyanceAllowance },
-    { label: "Medical Allowance", val: payroll.medicalAllowance },
-    { label: "Special Allowance", val: payroll.specialAllowance },
-    { label: "Overtime Amount", val: payroll.overtimeAmount },
-    { label: "Reimbursements", val: payroll.reimbursements || 0 },
-    { label: "Performance Bonus", val: payroll.performanceBonus },
-    { label: "Project/Incentive Bonus", val: payroll.projectBonus },
-    { label: "Attendance Bonus", val: payroll.attendanceBonus },
-    { label: "Festival Bonus", val: payroll.festivalBonus },
-  ].filter((i) => i.val > 0);
-
-  // Calculate LWP / Unpaid Leave Deduction
-  const lwpDays = Math.max(0, (payroll.workingDays || 30) - (payroll.daysPresent || 0));
-  let lwpDeduction = 0;
-  if (payroll.baseSalary && payroll.calculatedSalary !== undefined && payroll.baseSalary > payroll.calculatedSalary) {
-    lwpDeduction = payroll.baseSalary - payroll.calculatedSalary;
-  } else if (lwpDays > 0 && payroll.baseSalary) {
-    lwpDeduction = (payroll.baseSalary / (payroll.workingDays || 30)) * lwpDays;
-  }
-
-  const deductions = [
-    {
-      label: lwpDays > 0 ? `LWP / Leave Deduction (${lwpDays} Day${lwpDays > 1 ? "s" : ""})` : "LWP / Leave Deduction",
-      val: lwpDeduction,
-    },
-    { label: "Provident Fund (PF)", val: payroll.pf },
-    { label: "ESI", val: payroll.esi },
-    { label: "Professional Tax", val: payroll.tax },
-    { label: "Loan Recovery", val: payroll.loan },
-    { label: "Advance Deduction", val: payroll.advanceDeduction || 0 },
-    { label: "Other Deductions", val: payroll.other },
-  ].filter((i) => i.val > 0);
-
-  const rowCount = Math.max(earnings.length, deductions.length);
-
-  for (let i = 0; i < rowCount; i++) {
-    const e = earnings[i] || { label: "", val: null };
-    const d = deductions[i] || { label: "", val: null };
-    drawRow(e.label, e.val, d.label, d.val, i === rowCount - 1);
-  }
-
-  // Table Vertical Divider
-  doc
-    .moveTo(MARGIN_LEFT + colWidth, tableY + 25)
-    .lineTo(MARGIN_LEFT + colWidth, rowY)
-    .lineWidth(1)
-    .strokeColor(BORDER_COLOR)
-    .stroke();
-
-  // Table Outer Frame (Sides & Bottom)
-  doc.moveTo(MARGIN_LEFT, tableY).lineTo(MARGIN_LEFT, rowY).stroke();
-  doc.moveTo(MARGIN_RIGHT, tableY).lineTo(MARGIN_RIGHT, rowY).stroke();
-  doc.moveTo(MARGIN_LEFT, rowY).lineTo(MARGIN_RIGHT, rowY).stroke();
-
-  // --- Summary Totals Row ---
-  const totalEarnings = earnings.reduce((sum, item) => sum + item.val, 0);
-  const totalDeductions = deductions.reduce((sum, item) => sum + item.val, 0);
-
-  doc
-    .rect(MARGIN_LEFT, rowY, colWidth, 25)
-    .fillAndStroke(ACCENT_BG, BORDER_COLOR);
-  doc
-    .rect(MARGIN_LEFT + colWidth, rowY, colWidth, 25)
-    .fillAndStroke(ACCENT_BG, BORDER_COLOR);
-
-  doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(10);
-  doc.text("Total Earnings", MARGIN_LEFT + 15, rowY + 8);
-  doc.text(totalEarnings.toFixed(2), MARGIN_LEFT + colWidth - 85, rowY + 8, {
-    width: 70,
-    align: "right",
-  });
-
-  doc.text("Total Deductions", MARGIN_LEFT + colWidth + 15, rowY + 8);
-  doc.text(
-    totalDeductions.toFixed(2),
-    MARGIN_LEFT + CONTENT_WIDTH - 85,
-    rowY + 8,
-    { width: 70, align: "right" },
-  );
-
-  // --- Net Salary Highlight ---
-  doc.moveDown(2);
-  const netY = doc.y;
-
-  const performanceBonus = payroll.performanceBonus || 0;
-  const projectBonus = payroll.projectBonus || 0;
-  const incentives = performanceBonus + projectBonus;
-  const netSalaryExceptIncentives = payroll.netSalaryExceptIncentives !== undefined 
-    ? payroll.netSalaryExceptIncentives 
-    : (payroll.netSalary - incentives);
-
-  doc.fontSize(9).font("Helvetica").fillColor(SECONDARY_COLOR);
-  doc.text("Net Salary (Excl. Incentives):", MARGIN_RIGHT - 250, netY);
-  doc.font("Helvetica-Bold").fillColor("#0f172a").text(`INR ${netSalaryExceptIncentives.toFixed(2)}`, MARGIN_RIGHT - 110, netY, { align: "right", width: 100 });
-
-  doc.font("Helvetica").fillColor(SECONDARY_COLOR).text("Total Incentives:", MARGIN_RIGHT - 250, netY + 15);
-  doc.font("Helvetica-Bold").fillColor("#0f172a").text(`INR ${incentives.toFixed(2)}`, MARGIN_RIGHT - 110, netY + 15, { align: "right", width: 100 });
-
-  doc.moveDown(2);
-  const finalNetY = doc.y;
-
-  doc
-    .rect(MARGIN_RIGHT - 250, finalNetY, 250, 45)
-    .fillAndStroke(PRIMARY_COLOR, PRIMARY_COLOR);
-  doc.fillColor("#ffffff").font("Helvetica").fontSize(11);
-  doc.text("TOTAL NET PAYABLE", MARGIN_RIGHT - 235, finalNetY + 16);
-
-  doc.font("Helvetica-Bold").fontSize(16);
-  doc.text(
-    `INR ${payroll.netSalary.toFixed(2)}`,
-    MARGIN_RIGHT - 165,
-    finalNetY + 14,
-    { width: 140, align: "right" },
-  );
-
-  doc.moveDown(3);
-
-
-
-  doc.fillColor("#94a3b8").fontSize(8);
-  doc.text(
-    "This is a computer-generated document and does not require a physical signature.",
-    MARGIN_LEFT,
-    doc.page.height - 50,
-    { align: "center", width: CONTENT_WIDTH },
-  );
+const generatePDFContent = (doc, payroll, overrides = {}) => {
+  const payslipData = buildPayslipData(payroll, overrides);
+  renderPayslipPDF(doc, payslipData);
 };
 
 
