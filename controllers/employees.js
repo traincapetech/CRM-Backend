@@ -926,7 +926,8 @@ exports.updateEmployee = async (req, res) => {
       employmentType: "Employment Type",
       joiningDate: "Joining Date",
       phoneNumber: "Phone Number",
-      personalEmail: "Personal Email"
+      personalEmail: "Personal Email",
+      panNumber: "PAN Number"
     };
 
     // List of PII fields that are encrypted in the database
@@ -938,6 +939,7 @@ exports.updateEmployee = async (req, res) => {
       "dateOfBirth",
       "aadharCard",
       "panCard",
+      "panNumber",
       "bankAccountNumber",
       "upiId",
     ];

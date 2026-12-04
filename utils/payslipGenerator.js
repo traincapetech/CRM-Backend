@@ -225,7 +225,9 @@ const buildPayslipData = (payroll = {}, overrides = {}) => {
 
   const panNumber = overrides.panNumber
     ? String(overrides.panNumber).trim().toUpperCase()
-    : extractPanDisplay(emp.panCard);
+    : extractPanDisplay(emp.panNumber) !== "N/A"
+      ? extractPanDisplay(emp.panNumber)
+      : extractPanDisplay(emp.panCard);
 
   const bankAccountNumber = overrides.bankAccountNumber
     ? String(overrides.bankAccountNumber).trim()

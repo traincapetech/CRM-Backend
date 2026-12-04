@@ -171,7 +171,12 @@ const employeeSchema = new mongoose.Schema(
       type: String, // Encrypted
     },
     panCard: {
-      type: String, // Encrypted
+      type: String, // Encrypted (uploaded document URL)
+    },
+    panNumber: {
+      type: String, // Encrypted (10-char PAN e.g. ABCDE1234F)
+      trim: true,
+      default: null,
     },
     pcc: {
       type: mongoose.Schema.Types.Mixed,
@@ -274,6 +279,7 @@ const PII_FIELDS = [
   "dateOfBirth",
   "aadharCard",
   "panCard",
+  "panNumber",
   "bankAccountNumber",
   "upiId",
 ];

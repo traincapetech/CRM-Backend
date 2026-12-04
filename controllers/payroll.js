@@ -17,7 +17,7 @@ const {
 const PAYSLIP_EMPLOYEE_POPULATE = {
   path: "employeeId",
   select:
-    "fullName email phoneNumber department role userId officialId joiningDate panCard bankAccountNumber ifscCode accountHolderName",
+    "fullName email phoneNumber department role userId officialId joiningDate panNumber panCard bankAccountNumber ifscCode accountHolderName",
   populate: [
     { path: "department", select: "name" },
     { path: "role", select: "name" },
@@ -903,7 +903,7 @@ exports.generateCustomPayslip = async (req, res) => {
     } else if (payload.employeeObjectId) {
       const emp = await Employee.findById(payload.employeeObjectId)
         .select(
-          "fullName email phoneNumber department role userId officialId joiningDate panCard bankAccountNumber ifscCode accountHolderName"
+          "fullName email phoneNumber department role userId officialId joiningDate panNumber panCard bankAccountNumber ifscCode accountHolderName"
         )
         .populate("department", "name")
         .populate("role", "name");
