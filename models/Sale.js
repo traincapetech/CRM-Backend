@@ -168,7 +168,59 @@ const SaleSchema = new mongoose.Schema({
   totalCollectionRemaining: {
     type: Number,
     default: 0
-  }
+  },
+  // Traceable Lead Distribution Metadata (Original sale stays intact; financial data never shared)
+  distributedAsLead: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
+  distributedLeadId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Lead',
+    default: null
+  },
+  distributedTo: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
+  },
+  distributedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null
+  },
+  distributedAt: {
+    type: Date,
+    default: null
+  },
+  distributionHistory: [{
+    leadId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Lead'
+    },
+    assignedTo: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User'
+    },
+    assignedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User'
+    },
+    assignedAt: {
+      type: Date,
+      default: Date.now
+    },
+    action: {
+      type: String,
+      enum: ['CREATED', 'REASSIGNED'],
+      default: 'CREATED'
+    },
+    note: {
+      type: String,
+      trim: true
+    }
+  }]
 }, {
   timestamps: true
 });

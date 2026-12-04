@@ -172,7 +172,7 @@ exports.getSales = async (req, res) => {
 
     // Populate
     query = query.populate(
-      "salesPerson leadPerson currentCollectionOwners allCollectionOwners clearedByCollectionOwner",
+      "salesPerson leadPerson currentCollectionOwners allCollectionOwners clearedByCollectionOwner distributedTo distributedBy distributionHistory.assignedTo distributionHistory.assignedBy",
       "fullName email"
     );
 
@@ -1116,6 +1116,298 @@ exports.importSales = async (req, res) => {
     res.status(400).json({
       success: false,
       message: err.message,
+    });
+  }
+};
+
+// @desc    Assign one or more Sales Pipeline records as Leads (zero financial leakage, full traceability)
+// @route   POST /api/sales/assign-as-lead
+// @access  Private (Admin, Manager, Sales Manager, Team Leader, Branch Partner)
+exports.assignSalesAsLeads = async (req, res) => {
+  try {
+    const Lead = require("../models/Lead");
+    const Employee = require("../models/Employee");
+    const Log = require("../models/Log");
+    const { hashForSearch } = require("../utils/encryption");
+
+    const { saleIds, assignedTo, note = "" } = req.body || {};
+
+    if (!Array.isArray(saleIds) || saleIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one sale to assign as a lead.",
+      });
+    }
+
+    const validSaleIds = saleIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    if (validSaleIds.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No valid sale IDs provided.",
+      });
+    }
+
+    // Resolve target sales person(s)
+    let targetReps = [];
+    const isRoundRobin = !assignedTo || assignedTo === "ROUND_ROBIN";
+
+    if (isRoundRobin) {
+      const activeEmployees = await Employee.find({ status: "ACTIVE" })
+        .select("userId email")
+        .lean();
+      const activeEmails = new Set(
+        activeEmployees.map((e) => e.email?.toLowerCase()).filter(Boolean)
+      );
+      const activeUserIds = new Set(
+        activeEmployees.map((e) => e.userId?.toString()).filter(Boolean)
+      );
+
+      const salesUsers = await User.find({
+        role: {
+          $in: [
+            "Sales Person",
+            "Senior Sales Executive",
+            "Sales Executive",
+            "Sales Team Leader",
+          ],
+        },
+        active: { $ne: false },
+      })
+        .select("_id fullName email role")
+        .sort({ fullName: 1 })
+        .lean();
+
+      targetReps = salesUsers.filter(
+        (u) =>
+          activeEmails.has(u.email?.toLowerCase()) ||
+          activeUserIds.has(u._id.toString())
+      );
+
+      if (targetReps.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "No active sales persons available for round-robin distribution.",
+        });
+      }
+    } else {
+      if (!mongoose.Types.ObjectId.isValid(assignedTo)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid sales person selected.",
+        });
+      }
+      const rep = await User.findById(assignedTo).select("_id fullName email role active").lean();
+      if (!rep) {
+        return res.status(404).json({
+          success: false,
+          message: "Selected sales person not found.",
+        });
+      }
+      targetReps = [rep];
+    }
+
+    const sales = await Sale.find({ _id: { $in: validSaleIds } });
+    if (sales.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "No matching sales records found.",
+      });
+    }
+
+    const now = new Date();
+    const trimmedNote = typeof note === "string" ? note.trim() : "";
+    const results = [];
+    let createdCount = 0;
+    let reassignedCount = 0;
+
+    for (let i = 0; i < sales.length; i++) {
+      const sale = sales[i];
+      const rep = targetReps[i % targetReps.length];
+
+      const cleanPhone = sale.contactNumber
+        ? String(sale.contactNumber).replace(/\D/g, "")
+        : "";
+      const cleanEmail = sale.email ? String(sale.email).toLowerCase().trim() : "";
+
+      let cCode = sale.countryCode
+        ? String(sale.countryCode).replace(/\D/g, "")
+        : "";
+      if (cCode && !cCode.startsWith("+")) cCode = `+${cCode}`;
+      if (!cCode) cCode = "+91";
+
+      let sourceVal = sale.source ? String(sale.source).trim() : "";
+      if (!sourceVal && sale.isReference) sourceVal = "Reference";
+      if (!sourceVal && sale.leadBy) sourceVal = `Lead by ${String(sale.leadBy).trim()}`;
+      if (!sourceVal) sourceVal = "Past Enrolled Student";
+
+      // Strictly exclude totalCost, tokenAmount, currency, passwords, and collection amounts
+      const remarksParts = [];
+      if (trimmedNote) remarksParts.push(trimmedNote);
+      if (sale.leadBy && String(sale.leadBy).trim()) {
+        remarksParts.push(`Lead By: ${String(sale.leadBy).trim()}`);
+      }
+      if (sale.remarks && String(sale.remarks).trim()) {
+        remarksParts.push(`Notes: ${String(sale.remarks).trim()}`);
+      }
+      if (sale.clientRemark && String(sale.clientRemark).trim()) {
+        remarksParts.push(`Client Remark: ${String(sale.clientRemark).trim()}`);
+      }
+      if (sale.date) {
+        const dStr = new Date(sale.date).toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        });
+        remarksParts.push(`Original Enrollment: ${dStr}`);
+      }
+      const combinedRemarks =
+        remarksParts.length > 0 ? remarksParts.join(" | ") : "Past Student / Re-engagement";
+
+      // Check existing lead for de-duplication
+      let existingLead = null;
+      if (sale.distributedLeadId) {
+        existingLead = await Lead.findById(sale.distributedLeadId);
+      }
+      if (!existingLead && cleanPhone.length >= 6) {
+        existingLead = await Lead.findOne({ phoneHash: hashForSearch(cleanPhone) });
+      }
+      if (!existingLead && cleanEmail) {
+        existingLead = await Lead.findOne({ emailHash: hashForSearch(cleanEmail) });
+      }
+
+      let leadDoc;
+      let actionType = "CREATED";
+      const assignMethod = isRoundRobin ? "ROUND_ROBIN" : "MANUAL";
+
+      if (existingLead) {
+        actionType = "REASSIGNED";
+        existingLead.assignedTo = rep._id;
+        existingLead.assignmentMethod = assignMethod;
+        if (!existingLead.source) existingLead.source = sourceVal;
+        existingLead.isRepeatCustomer = true;
+        existingLead.sourceSaleId = sale._id;
+        if (
+          sale.course &&
+          (!existingLead.previousCourses ||
+            !existingLead.previousCourses.includes(sale.course.trim()))
+        ) {
+          existingLead.previousCourses = existingLead.previousCourses || [];
+          existingLead.previousCourses.push(sale.course.trim());
+        }
+        if (trimmedNote) {
+          existingLead.remarks = existingLead.remarks
+            ? `${existingLead.remarks} | ${trimmedNote}`
+            : trimmedNote;
+        }
+        existingLead.assignmentHistory = existingLead.assignmentHistory || [];
+        existingLead.assignmentHistory.push({
+          assignedTo: rep._id,
+          assignedBy: req.user._id,
+          assignedAt: now,
+          assignmentMethod: assignMethod,
+          note: trimmedNote || `Assigned from Sales Pipeline by ${req.user.fullName || "Admin"}`,
+        });
+        existingLead.updatedAt = now;
+        leadDoc = await existingLead.save();
+        reassignedCount++;
+      } else {
+        leadDoc = await Lead.create({
+          name: (sale.customerName || "Unnamed Customer").trim(),
+          course: (sale.course || "General").trim(),
+          countryCode: cCode,
+          phone: cleanPhone || sale.contactNumber || "",
+          email: cleanEmail || undefined,
+          country: (sale.country || "India").trim(),
+          source: sourceVal,
+          status: "Introduction",
+          assignedTo: rep._id,
+          originalAssignedTo: rep._id,
+          assignmentMethod: assignMethod,
+          createdBy: req.user._id,
+          isRepeatCustomer: true,
+          previousCourses: sale.course ? [sale.course.trim()] : [],
+          sourceSaleId: sale._id,
+          remarks: combinedRemarks,
+          assignmentHistory: [
+            {
+              assignedTo: rep._id,
+              assignedBy: req.user._id,
+              assignedAt: now,
+              assignmentMethod: assignMethod,
+              note: trimmedNote || `Assigned from Sales Pipeline by ${req.user.fullName || "Admin"}`,
+            },
+          ],
+          createdAt: now,
+          updatedAt: now,
+        });
+        createdCount++;
+      }
+
+      // Update Sale traceability metadata (original sale fields remain 100% untouched)
+      sale.distributedAsLead = true;
+      sale.distributedLeadId = leadDoc._id;
+      sale.distributedTo = rep._id;
+      sale.distributedBy = req.user._id;
+      sale.distributedAt = now;
+      sale.distributionHistory = sale.distributionHistory || [];
+      sale.distributionHistory.push({
+        leadId: leadDoc._id,
+        assignedTo: rep._id,
+        assignedBy: req.user._id,
+        assignedAt: now,
+        action: actionType,
+        note: trimmedNote || `Assigned as lead to ${rep.fullName}`,
+      });
+      await sale.save();
+
+      // Persist immutable Audit Log
+      try {
+        await Log.create({
+          action: "SALE_DISTRIBUTED_AS_LEAD",
+          performedBy: req.user._id,
+          affectedResource: "Sale",
+          resourceId: sale._id,
+          timestamp: now,
+          details: {
+            saleId: sale._id,
+            leadId: leadDoc._id,
+            customerName: sale.customerName,
+            course: sale.course,
+            assignedTo: rep._id,
+            assignedToName: rep.fullName,
+            assignedByName: req.user.fullName,
+            action: actionType,
+            note: trimmedNote,
+          },
+        });
+      } catch (logErr) {
+        console.warn("Audit log warning (non-blocking):", logErr.message);
+      }
+
+      results.push({
+        saleId: sale._id,
+        leadId: leadDoc._id,
+        customerName: sale.customerName,
+        assignedTo: rep.fullName,
+        action: actionType,
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Successfully assigned ${results.length} sale(s) as lead(s) (${createdCount} created, ${reassignedCount} reassigned).`,
+      summary: {
+        total: results.length,
+        created: createdCount,
+        reassigned: reassignedCount,
+      },
+      data: results,
+    });
+  } catch (err) {
+    console.error("assignSalesAsLeads error:", err);
+    res.status(500).json({
+      success: false,
+      message: err.message || "Failed to assign sales as leads",
     });
   }
 };

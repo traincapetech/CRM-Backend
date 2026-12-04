@@ -163,6 +163,12 @@ const LeadSchema = new mongoose.Schema({
       ref: "Lead",
     },
   ],
+  sourceSaleId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "Sale",
+    default: null,
+    index: true,
+  },
   createdAt: {
     type: Date,
     default: Date.now,

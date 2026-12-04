@@ -7,7 +7,8 @@ const {
   updateSale,
   deleteSale,
   getSalesCount,
-  importSales
+  importSales,
+  assignSalesAsLeads
 } = require('../controllers/sales');
 
 const { protect, authorize } = require('../middleware/auth');
@@ -133,6 +134,14 @@ router.get('/data', authorize(...SALES_ROLES), cacheMiddleware(60), async (req, 
 
 // Import route (Admin only)
 router.post('/import', authorize('Admin'), importSales);
+
+// Assign sales pipeline records as traceable leads (without financial leakage)
+router.post(
+  '/assign-as-lead',
+  authorize('Admin', 'Manager', 'Sales Manager', 'Sales Team Leader', 'Team Leader', 'Branch Partner'),
+  invalidateCache(['cache:/api/sales*', 'cache:/api/leads*']),
+  assignSalesAsLeads
+);
 
 // Count route
 router.get('/count', authorize(...SALES_ROLES), getSalesCount);
