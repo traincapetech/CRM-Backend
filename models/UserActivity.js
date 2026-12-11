@@ -56,35 +56,45 @@ UserActivitySchema.methods.startSession = function() {
 // Method to end the current active session
 UserActivitySchema.methods.endCurrentSession = function() {
   const activeSession = this.sessions.find(session => session.isActive);
-  if (activeSession) {
-    activeSession.endTime = new Date();
-    activeSession.duration = Math.floor((activeSession.endTime - activeSession.startTime) / 1000);
-    activeSession.isActive = false;
-    
-    // Update total active time
-    this.totalActiveTime += activeSession.duration;
-    this.lastActivity = new Date();
+  if (!activeSession) {
+    return Promise.resolve(this);
   }
+  activeSession.endTime = new Date();
+  activeSession.duration = Math.floor((activeSession.endTime - activeSession.startTime) / 1000);
+  activeSession.isActive = false;
+
+  // Update total active time
+  this.totalActiveTime += activeSession.duration;
+  this.lastActivity = new Date();
   return this.save();
 };
 
-// Static method to get or create today's activity record
+// Static method to get or create today's activity record (atomic upsert prevents E11000 races)
 UserActivitySchema.statics.getTodaysActivity = async function(userId) {
   const today = new Date().toISOString().split('T')[0];
-  
-  let activity = await this.findOne({ userId, date: today });
-  
-  if (!activity) {
-    activity = new this({
-      userId,
-      date: today,
-      sessions: [],
-      totalActiveTime: 0
-    });
-    await activity.save();
+
+  try {
+    return await this.findOneAndUpdate(
+      { userId, date: today },
+      {
+        $setOnInsert: {
+          userId,
+          date: today,
+          sessions: [],
+          totalActiveTime: 0,
+          lastActivity: new Date(),
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (err) {
+    // Handle microsecond-level concurrent upsert race on unique { userId, date } index
+    if (err && err.code === 11000) {
+      const existing = await this.findOne({ userId, date: today });
+      if (existing) return existing;
+    }
+    throw err;
   }
-  
-  return activity;
 };
 
 // Static method to get activity for a specific date range

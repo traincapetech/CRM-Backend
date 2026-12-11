@@ -8,9 +8,27 @@ const { UPLOAD_PATHS } = require("../config/storage");
 const { sendEmail } = require("../config/nodemailer");
 const asyncHandler = require("../middleware/async"); // Added for asyncHandler
 const UAParser = require("ua-parser-js"); // Changed to default import for better compatibility
-const geoip = require("geoip-lite");
 const { notifyAdmins } = require("../services/notificationService");
 const { getUserPermissions } = require("../utils/rbac");
+
+// Lightweight zero-RAM GeoIP lookup via Cloudflare / proxy headers (avoids loading ~143MB geoip-lite tables into Render 512MB RAM)
+const lookupGeoFromRequest = (req) => {
+  const country =
+    req?.headers?.["cf-ipcountry"] ||
+    req?.headers?.["x-vercel-ip-country"] ||
+    req?.headers?.["cloudfront-viewer-country"] ||
+    null;
+  const city =
+    req?.headers?.["cf-ipcity"] ||
+    req?.headers?.["x-vercel-ip-city"] ||
+    req?.headers?.["cloudfront-viewer-city"] ||
+    null;
+  if (!country && !city) return null;
+  return {
+    country: country || "Unknown",
+    city: city || "Unknown",
+  };
+};
  
 const strongPassword = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&]).{8,}$/;
 
@@ -22,7 +40,7 @@ const recordLoginHistory = async (
 ) => {
   try {
     const ip = req.ip || req.connection.remoteAddress || "127.0.0.1";
-    const geo = geoip.lookup(ip);
+    const geo = lookupGeoFromRequest(req);
     const location = geo ? `${geo.city || "Unknown"}, ${geo.country || "Unknown"}` : "Unknown";
 
     const parser = new UAParser();
@@ -347,7 +365,7 @@ exports.login = async (req, res) => {
 
       if (previousLogin) {
         const ip = req.ip || req.connection.remoteAddress || "127.0.0.1";
-        const geo = geoip.lookup(ip);
+        const geo = lookupGeoFromRequest(req);
         const currentCountry = geo ? geo.country : "Unknown";
         const currentUserAgent = req.headers["user-agent"] || "Unknown";
 
