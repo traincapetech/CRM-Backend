@@ -9,25 +9,38 @@ const User = require("../models/User");
  * @param {Socket} socket - Socket.IO socket instance
  */
 const ticketSocketHandler = (io, socket) => {
-  // Authentication middleware for this socket
+  // Authentication middleware for this socket (reuses socket.user from server.js middleware when available)
   const authenticate = async () => {
     try {
-      const token = socket.handshake.auth?.token;
-      if (!token) throw new Error("Authentication error");
+      let user = socket.user;
+      if (!user) {
+        const token =
+          socket.handshake.auth?.token ||
+          socket.handshake.query?.token ||
+          (socket.handshake.headers?.authorization?.startsWith("Bearer ")
+            ? socket.handshake.headers.authorization.split(" ")[1]
+            : null);
+        if (!token || !process.env.JWT_SECRET) {
+          return;
+        }
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      const user = await User.findById(decoded.id || decoded._id);
-      if (!user) throw new Error("User not found");
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        user = await User.findById(decoded.id || decoded._id).select("-password");
+        if (!user) return;
+        socket.user = user;
+      }
 
-      socket.user = user;
-      console.log(`User connected to Ticket Socket: ${user.name} (${user.role})`);
-      
+      const displayName = user.fullName || user.name || user.email || "User";
+      console.log(`User connected to Ticket Socket: ${displayName} (${user.role})`);
+
       // Join general user room for personal notifications
       socket.join(`user-${user._id}`);
-      
+
       // Join role-based room for broad notifications (Admins, Managers, etc.)
-      socket.join(`role-${user.role}`);
-      console.log(`User ${user.name} joined role-${user.role}`);
+      if (user.role) {
+        socket.join(`role-${user.role}`);
+        console.log(`User ${displayName} joined role-${user.role}`);
+      }
     } catch (err) {
       console.warn("Ticket Socket auth skipped/failed:", err.message);
     }
